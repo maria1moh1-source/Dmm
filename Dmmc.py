@@ -5,7 +5,7 @@ import json
 # ===========================================
 #  >>> ENTER YOUR DETAILS HERE <<<
 # ===========================================
-USER_TOKEN = "YOUR_USER_TOKEN_HERE" 
+USER_TOKEN = "MTM5OTAxODkyMDE4MjE1NzM1NQ.GR3JmH.xxnicualWwAaATe9hS8FxUvQ59QypLBMMnam7I" 
 # The specific DM Channel ID you want to clear
 DM_CHANNEL_ID = 1496922268167835668 
 # Set to True/False. Only delete messages sent by the account owner?
