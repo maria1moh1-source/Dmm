@@ -5,20 +5,22 @@ import json
 # ===========================================
 #  >>> ENTER YOUR DETAILS HERE <<<
 # ===========================================
-USER_TOKEN = "MTM5OTAxODkyMDE4MjE1NzM1NQ.GR3JmH.xxnicualWwAaATe9hS8FxUvQ59QypLBMMnam7I" 
-# The specific DM Channel ID you want to clear
-DM_CHANNEL_ID = 1496922268167835668 
-# Set to True/False. Only delete messages sent by the account owner?
-DELETE_ONLY_MY_MESSAGES = True 
+USER_TOKEN = "YOUR_USER_TOKEN_HERE" 
+DM_CHANNEL_ID = 1496922268167835668   # The DM channel ID
+DELETE_ONLY_MY_MESSAGES = True        # Set to False to delete all messages
 # ===========================================
 
-# Your User ID (fetched automatically, but you can paste it if you know it)
 MY_USER_ID = None 
 
 HEADERS = {
     "Authorization": USER_TOKEN,
     "Content-Type": "application/json"
 }
+
+# Settings for retry on delete rate limits
+MAX_RETRIES = 5          # How many times to retry a single message
+BASE_DELAY = 1.0         # Seconds between normal delete attempts (to avoid hitting limits)
+RETRY_BASE_DELAY = 1.5   # Base delay for exponential backoff after a 429
 
 async def get_my_user_id(session):
     """Fetches the user's own ID."""
@@ -33,8 +35,7 @@ async def get_my_user_id(session):
             raise SystemExit()
 
 async def get_dm_channel_id(session, username):
-    """If you don't have a DM Channel ID, try finding one by a username. (Less reliable)"""
-    # First, get the list of your DM channels
+    """Finds a DM channel ID from a username (if needed)."""
     async with session.get("https://discord.com/api/v9/users/@me/channels", headers=HEADERS) as resp:
         if resp.status == 200:
             channels = await resp.json()
@@ -48,7 +49,7 @@ async def get_dm_channel_id(session, username):
     return None
 
 async def delete_messages(session, channel_id):
-    """Deletes messages from a specific DM channel."""
+    """Deletes messages with proper rate-limit handling (retries)."""
     deleted_count = 0
     failed_count = 0
     before = None
@@ -59,9 +60,9 @@ async def delete_messages(session, channel_id):
             url += f"&before={before}"
 
         async with session.get(url, headers=HEADERS) as resp:
-            if resp.status == 429: # Rate limited
-                retry_after = json.loads(await resp.text()).get("retry_after", 1)
-                print(f"Rate limited. Waiting for {retry_after:.2f} seconds...")
+            if resp.status == 429:
+                retry_after = (await resp.json()).get("retry_after", 1)
+                print(f"Rate limited on fetch. Waiting {retry_after:.2f}s...")
                 await asyncio.sleep(retry_after)
                 continue
             elif resp.status != 200:
@@ -70,32 +71,42 @@ async def delete_messages(session, channel_id):
 
             messages = await resp.json()
             if not messages:
-                print("No more messages found in this channel.")
+                print("No more messages in this channel.")
                 break
 
             print(f"Fetched {len(messages)} messages...")
             for msg in messages:
-                # Delete only own messages if the flag is set
                 if DELETE_ONLY_MY_MESSAGES and msg["author"]["id"] != MY_USER_ID:
                     continue
 
                 delete_url = f"https://discord.com/api/v9/channels/{channel_id}/messages/{msg['id']}"
-                async with session.delete(delete_url, headers=HEADERS) as delete_resp:
-                    if delete_resp.status == 204:
-                        deleted_count += 1
-                        print(f"  Deleted message {msg['id']}. Total deleted: {deleted_count}")
-                    elif delete_resp.status == 429:
-                        retry_after = json.loads(await delete_resp.text()).get("retry_after", 1)
-                        print(f"  Rate limited on delete. Waiting {retry_after:.2f}s...")
-                        await asyncio.sleep(retry_after)
-                    else:
-                        failed_count += 1
-                        print(f"  Failed to delete {msg['id']}: {delete_resp.status}")
 
-                # Small delay to be gentle to the API
-                await asyncio.sleep(0.5)
+                # Retry loop for the same delete request
+                success = False
+                for attempt in range(1, MAX_RETRIES + 1):
+                    async with session.delete(delete_url, headers=HEADERS) as delete_resp:
+                        if delete_resp.status == 204:
+                            deleted_count += 1
+                            print(f"  Deleted {msg['id']}. Total: {deleted_count}")
+                            success = True
+                            break
+                        elif delete_resp.status == 429:
+                            retry_after = (await delete_resp.json()).get("retry_after", 1)
+                            wait = max(retry_after, RETRY_BASE_DELAY * (2 ** (attempt - 1)))
+                            print(f"  Rate limited on delete. Attempt {attempt}/{MAX_RETRIES}. Waiting {wait:.2f}s...")
+                            await asyncio.sleep(wait)
+                        else:
+                            print(f"  Failed to delete {msg['id']}: HTTP {delete_resp.status}")
+                            failed_count += 1
+                            break  # don't retry on non‑429 errors
 
-            # Get the ID of the last message for the next batch
+                if not success and msg['id'] not in locals():  # already handled break on non‑429
+                    continue
+                # After successful delete (or final failure), wait a small baseline delay
+                # This prevents hammering the API too fast.
+                await asyncio.sleep(BASE_DELAY)
+
+            # Move to previous batch
             before = messages[-1]["id"]
 
     return deleted_count, failed_count
@@ -104,18 +115,17 @@ async def main():
     async with aiohttp.ClientSession() as session:
         await get_my_user_id(session)
 
-        # Get Channel ID: Use the one you provided or try to find by username
         target_channel_id = DM_CHANNEL_ID
         if not target_channel_id:
-            # Example: target_channel_id = await get_dm_channel_id(session, "friend_username")
-            print("ERROR: No DM_CHANNEL_ID provided. Please set it in the script.")
+            # If you prefer to use a username, call get_dm_channel_id() here
+            print("ERROR: No DM_CHANNEL_ID provided. Set it in the script.")
             return
 
-        print(f"Starting to delete messages from channel: {target_channel_id}")
+        print(f"Deleting messages from channel: {target_channel_id}")
         deleted, failed = await delete_messages(session, target_channel_id)
         
         print("-" * 30)
-        print(f"Operation complete. Deleted: {deleted}, Failed: {failed}")
+        print(f"Done. Deleted: {deleted}, Failed: {failed}")
 
 if __name__ == "__main__":
     asyncio.run(main())
